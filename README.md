@@ -2,6 +2,8 @@
 
 ## API Endpoints
 
+See the [Camoo.Hosting API reference](https://api-doc.camoo.hosting/) for authentication, request parameters, and response examples.
+
 - `POST /auth`
 - `POST /domains/availability`
 - `POST /domains/register`
