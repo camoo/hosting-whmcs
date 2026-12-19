@@ -1,10 +1,6 @@
 # Camoo.Hosting WHMCS registrar module
 
-This module integrates WHMCS with the Camoo.Hosting reseller API.
-
-The module targets the API contract available in the local Camoo.Hosting API
-client project (`~/Projects/osting_api`, the available checkout corresponding
-to the requested `sting_api` path):
+## API Endpoints
 
 - `POST /auth`
 - `POST /domains/availability`
