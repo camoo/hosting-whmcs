@@ -855,7 +855,382 @@ function camoo_Sync(array $params = array()): array
 /** @param array<string,mixed> $params */
 function camoo_AdminCustomButtonArray(array $params = array()): array
 {
-    return array();
+    if (!_camoo_is_cm_domain($params)) {
+        return array();
+    }
+
+    return array(
+        'Generate DNSSEC (Internal NS)' => 'GenerateDnssec',
+        'Apply DNSSEC to Registry' => 'ApplyDnssec',
+        'Check DNSSEC Status' => 'GetDnssecStatus',
+    );
+}
+
+/** @param array<string,mixed> $params */
+function camoo_ClientAreaCustomButtonArray(array $params = array()): array
+{
+    if (!_camoo_is_cm_domain($params)) {
+        return array();
+    }
+
+    return array(
+        'DNSSEC Management' => 'ManageDnssec',
+    );
+}
+
+/** @return array<int,string> */
+function _camoo_dnssec_algorithms(): array
+{
+    return array(
+        2 => 'Diffie-Hellman (2)',
+        3 => 'DSA/SHA-1 (3)',
+        7 => 'RSA/SHA1-NSEC3-SHA1 (7)',
+        8 => 'RSA/SHA-256 (8)',
+        13 => 'ECDSA/P-256 SHA-256 (13)',
+        14 => 'ECDSA/P-384 SHA-384 (14)',
+        15 => 'ED25519 (15)',
+        16 => 'ED448 (16)',
+    );
+}
+
+/** @return array<int,string> */
+function _camoo_dnssec_digest_types(): array
+{
+    return array(
+        2 => 'SHA-256 (2)',
+        4 => 'SHA-384 (4)',
+    );
+}
+
+/** @param array<string,mixed> $params */
+function _camoo_is_cm_domain(array $params): bool
+{
+    try {
+        $parsed = _camoo_split_domain(_camoo_domain_name($params));
+    } catch (Throwable $exception) {
+        return false;
+    }
+
+    return in_array($parsed['tld'], array('cm', 'co.cm', 'com.cm', 'edu.cm', 'net.cm'), true);
+}
+
+/** @param array<string,mixed> $params */
+function _camoo_require_cm_domain(array $params): void
+{
+    if (!_camoo_is_cm_domain($params)) {
+        throw new InvalidArgumentException('DNSSEC management is currently supported only for .cm domains.');
+    }
+}
+
+/**
+ * @param array<string,mixed> $payload
+ * @return array{key_tag:int,algorithm:int,digest_type:int,digest:string}
+ */
+function _camoo_validate_ds_record(array $payload): array
+{
+    $rawKeyTag = $payload['key_tag'] ?? null;
+    $keyTag = is_int($rawKeyTag)
+        ? $rawKeyTag
+        : (is_string($rawKeyTag) && preg_match('/^\d+$/', trim($rawKeyTag)) === 1 ? (int)trim($rawKeyTag) : -1);
+    if ($keyTag < 1 || $keyTag > 65535) {
+        throw new InvalidArgumentException('key_tag must be an integer between 1 and 65535.');
+    }
+
+    $algorithms = _camoo_dnssec_algorithms();
+    $rawAlgorithm = $payload['algorithm'] ?? null;
+    $algorithm = is_int($rawAlgorithm)
+        ? $rawAlgorithm
+        : (is_string($rawAlgorithm) && preg_match('/^\d+$/', trim($rawAlgorithm)) === 1 ? (int)trim($rawAlgorithm) : -1);
+    if (!array_key_exists($algorithm, $algorithms)) {
+        throw new InvalidArgumentException('Unsupported DNSSEC algorithm. Allowed values: ' . implode(', ', array_keys($algorithms)) . '.');
+    }
+
+    $digestLengths = array(2 => 64, 4 => 96);
+    $rawDigestType = $payload['digest_type'] ?? null;
+    $digestType = is_int($rawDigestType)
+        ? $rawDigestType
+        : (is_string($rawDigestType) && preg_match('/^\d+$/', trim($rawDigestType)) === 1 ? (int)trim($rawDigestType) : -1);
+    if (!array_key_exists($digestType, $digestLengths)) {
+        throw new InvalidArgumentException('digest_type must be 2 (SHA-256) or 4 (SHA-384).');
+    }
+
+    $rawDigest = $payload['digest'] ?? null;
+    if (!is_string($rawDigest)) {
+        throw new InvalidArgumentException('digest is required and must be a hexadecimal string.');
+    }
+
+    $digest = strtoupper((string)preg_replace('/\s+/', '', trim($rawDigest)));
+    $expectedLength = $digestLengths[$digestType];
+    if ($digest === '' || !ctype_xdigit($digest) || strlen($digest) !== $expectedLength) {
+        throw new InvalidArgumentException('digest must be a ' . $expectedLength . '-character hexadecimal string for digest_type ' . $digestType . '.');
+    }
+
+    return array(
+        'key_tag' => $keyTag,
+        'algorithm' => $algorithm,
+        'digest_type' => $digestType,
+        'digest' => $digest,
+    );
+}
+
+/** @param array<string,mixed> $params */
+function camoo_GetDnssecRecords(array $params = array()): array
+{
+    try {
+        _camoo_require_cm_domain($params);
+        $id = _camoo_remote_id($params);
+        if ($id === null) {
+            throw new RuntimeException('The Camoo.Hosting domain ID is not stored for this WHMCS domain.');
+        }
+
+        $result = _camoo_result(_camoo_api_call($params, 'GET', 'domains/dnssec/list', array('id' => $id))['body']);
+
+        return array(
+            'success' => true,
+            'domain_id' => (int)($result['domain_id'] ?? $id),
+            'domain' => (string)($result['domain'] ?? _camoo_domain_name($params)),
+            'nameserver_mode' => (string)($result['nameserver_mode'] ?? 'external'),
+            'can_generate' => _camoo_bool($result['can_generate'] ?? false),
+            'can_apply' => _camoo_bool($result['can_apply'] ?? false),
+            'can_add_manual' => _camoo_bool($result['can_add_manual'] ?? false),
+            'has_unapplied_records' => _camoo_bool($result['has_unapplied_records'] ?? false),
+            'generation_state' => (string)($result['generation_state'] ?? 'idle'),
+            'records' => is_array($result['records'] ?? null) ? $result['records'] : array(),
+        );
+    } catch (Throwable $exception) {
+        return _camoo_error(__FUNCTION__, $params, $exception);
+    }
+}
+
+/** @param array<string,mixed> $params */
+function camoo_GetDnssecStatus(array $params = array()): array
+{
+    try {
+        _camoo_require_cm_domain($params);
+        $id = _camoo_remote_id($params);
+        if ($id === null) {
+            throw new RuntimeException('The Camoo.Hosting domain ID is not stored for this WHMCS domain.');
+        }
+
+        $result = _camoo_result(_camoo_api_call($params, 'GET', 'domains/dnssec/status', array('id' => $id))['body']);
+
+        return array(
+            'success' => true,
+            'domain_id' => (int)($result['domain_id'] ?? $id),
+            'domain' => (string)($result['domain'] ?? _camoo_domain_name($params)),
+            'nameserver_mode' => (string)($result['nameserver_mode'] ?? 'external'),
+            'can_generate' => _camoo_bool($result['can_generate'] ?? false),
+            'can_apply' => _camoo_bool($result['can_apply'] ?? false),
+            'has_unapplied_records' => _camoo_bool($result['has_unapplied_records'] ?? false),
+            'state' => (string)($result['state'] ?? 'idle'),
+            'message' => (string)($result['message'] ?? 'DNSSEC status retrieved.'),
+        );
+    } catch (Throwable $exception) {
+        return _camoo_error(__FUNCTION__, $params, $exception);
+    }
+}
+
+/** @param array<string,mixed> $params */
+function camoo_GenerateDnssec(array $params = array()): array
+{
+    try {
+        _camoo_require_cm_domain($params);
+        $id = _camoo_remote_id($params);
+        if ($id === null) {
+            throw new RuntimeException('The Camoo.Hosting domain ID is not stored for this WHMCS domain.');
+        }
+
+        $result = _camoo_result(_camoo_api_call($params, 'POST', 'domains/dnssec/generate', array('id' => $id))['body']);
+
+        return array(
+            'success' => true,
+            'domain_id' => (int)($result['domain_id'] ?? $id),
+            'domain' => (string)($result['domain'] ?? _camoo_domain_name($params)),
+            'state' => (string)($result['state'] ?? 'pending'),
+            'message' => (string)($result['message'] ?? 'DNSSEC generation queued.'),
+        );
+    } catch (Throwable $exception) {
+        return _camoo_error(__FUNCTION__, $params, $exception);
+    }
+}
+
+/** @param array<string,mixed> $params */
+function camoo_ApplyDnssec(array $params = array()): array
+{
+    try {
+        _camoo_require_cm_domain($params);
+        $id = _camoo_remote_id($params);
+        if ($id === null) {
+            throw new RuntimeException('The Camoo.Hosting domain ID is not stored for this WHMCS domain.');
+        }
+
+        $result = _camoo_result(_camoo_api_call($params, 'POST', 'domains/dnssec/apply', array('id' => $id))['body']);
+
+        return array(
+            'success' => true,
+            'domain_id' => (int)($result['domain_id'] ?? $id),
+            'domain' => (string)($result['domain'] ?? _camoo_domain_name($params)),
+            'applied_count' => (int)($result['applied_count'] ?? 0),
+            'records' => is_array($result['records'] ?? null) ? $result['records'] : array(),
+            'message' => (string)($result['message'] ?? 'DNSSEC DS records published to the .cm registry.'),
+        );
+    } catch (Throwable $exception) {
+        return _camoo_error(__FUNCTION__, $params, $exception);
+    }
+}
+
+/** @param array<string,mixed> $params */
+function camoo_AddDnssecRecord(array $params = array()): array
+{
+    try {
+        _camoo_require_cm_domain($params);
+        $id = _camoo_remote_id($params);
+        if ($id === null) {
+            throw new RuntimeException('The Camoo.Hosting domain ID is not stored for this WHMCS domain.');
+        }
+
+        $validated = _camoo_validate_ds_record($params);
+        $payload = array(
+            'id' => $id,
+            'key_tag' => $validated['key_tag'],
+            'algorithm' => $validated['algorithm'],
+            'digest_type' => $validated['digest_type'],
+            'digest' => $validated['digest'],
+        );
+        $result = _camoo_result(_camoo_api_call($params, 'POST', 'domains/dnssec/add', $payload)['body']);
+
+        return array(
+            'success' => true,
+            'id' => (int)($result['id'] ?? 0),
+            'domain_id' => (int)($result['domain_id'] ?? $id),
+            'domain' => (string)($result['domain'] ?? _camoo_domain_name($params)),
+            'key_tag' => (int)($result['key_tag'] ?? $validated['key_tag']),
+            'algorithm' => (int)($result['algorithm'] ?? $validated['algorithm']),
+            'digest_type' => (int)($result['digest_type'] ?? $validated['digest_type']),
+            'digest' => (string)($result['digest'] ?? $validated['digest']),
+            'source' => (string)($result['source'] ?? 'provided'),
+            'status' => (string)($result['status'] ?? 'applied'),
+            'message' => (string)($result['message'] ?? 'DNSSEC DS record added.'),
+        );
+    } catch (Throwable $exception) {
+        return _camoo_error(__FUNCTION__, $params, $exception);
+    }
+}
+
+/** @param array<string,mixed> $params */
+function camoo_DeleteDnssecRecord(array $params = array()): array
+{
+    try {
+        _camoo_require_cm_domain($params);
+        $id = _camoo_remote_id($params);
+        if ($id === null) {
+            throw new RuntimeException('The Camoo.Hosting domain ID is not stored for this WHMCS domain.');
+        }
+
+        $rawDsId = _camoo_param($params, 'ds_id', 0);
+        $dsId = is_numeric($rawDsId) ? (int)$rawDsId : 0;
+        if ($dsId <= 0) {
+            throw new InvalidArgumentException('A valid DS record ID (ds_id) is required.');
+        }
+
+        $result = _camoo_result(_camoo_api_call($params, 'POST', 'domains/dnssec/delete', array('id' => $id, 'ds_id' => $dsId))['body']);
+
+        return array(
+            'success' => true,
+            'id' => (int)($result['id'] ?? $dsId),
+            'domain_id' => (int)($result['domain_id'] ?? $id),
+            'domain' => (string)($result['domain'] ?? _camoo_domain_name($params)),
+            'message' => (string)($result['message'] ?? 'DNSSEC DS record deleted.'),
+        );
+    } catch (Throwable $exception) {
+        return _camoo_error(__FUNCTION__, $params, $exception);
+    }
+}
+
+/**
+ * WHMCS Client Area DNSSEC management page handler for .cm domains.
+ *
+ * @param array<string,mixed> $params
+ * @return array<string,mixed>
+ */
+function camoo_ManageDnssec(array $params = array()): array
+{
+    $domainId = (int)_camoo_param($params, 'domainid', 0);
+    $domainName = '';
+    try {
+        $domainName = _camoo_domain_name($params);
+    } catch (Throwable $exception) {
+        $domainName = (string)_camoo_param($params, 'domainname', '');
+    }
+
+    $successMessage = '';
+    $errorMessage = '';
+
+    $isCustomPost = array_key_exists('_post', $params) && is_array($params['_post']);
+    $isHttpPost = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
+    $postData = $isCustomPost ? $params['_post'] : ($isHttpPost ? $_POST : array());
+
+    if (($isCustomPost || $isHttpPost) && isset($postData['dnssec_action'])) {
+        if (!$isCustomPost && function_exists('check_token')) {
+            check_token('WHMCS.default');
+        }
+
+        $action = strtolower(trim((string)$postData['dnssec_action']));
+        $actionResult = null;
+        if ($action === 'generate') {
+            $actionResult = camoo_GenerateDnssec($params);
+        } elseif ($action === 'apply') {
+            $actionResult = camoo_ApplyDnssec($params);
+        } elseif ($action === 'add') {
+            $actionResult = camoo_AddDnssecRecord(array_merge($params, array(
+                'key_tag' => $postData['key_tag'] ?? '',
+                'algorithm' => $postData['algorithm'] ?? '',
+                'digest_type' => $postData['digest_type'] ?? '',
+                'digest' => $postData['digest'] ?? '',
+            )));
+        } elseif ($action === 'delete') {
+            $actionResult = camoo_DeleteDnssecRecord(array_merge($params, array(
+                'ds_id' => $postData['ds_id'] ?? 0,
+            )));
+        } else {
+            $errorMessage = 'Unknown DNSSEC action requested.';
+        }
+
+        if (is_array($actionResult)) {
+            if (isset($actionResult['error'])) {
+                $errorMessage = (string)$actionResult['error'];
+            } else {
+                $successMessage = (string)($actionResult['message'] ?? 'DNSSEC operation completed.');
+            }
+        }
+    }
+
+    $list = camoo_GetDnssecRecords($params);
+    if (isset($list['error']) && $errorMessage === '') {
+        $errorMessage = (string)$list['error'];
+    }
+
+    return array(
+        'templatefile' => 'dnssec',
+        'breadcrumb' => array(
+            'clientarea.php?action=domaindetails&id=' . $domainId . '&modop=custom&a=ManageDnssec' => 'DNSSEC Management',
+        ),
+        'vars' => array(
+            'domain' => (string)($list['domain'] ?? $domainName),
+            'domainid' => $domainId,
+            'nameserver_mode' => (string)($list['nameserver_mode'] ?? 'external'),
+            'can_generate' => !empty($list['can_generate']),
+            'can_apply' => !empty($list['can_apply']),
+            'can_add_manual' => !empty($list['can_add_manual']),
+            'has_unapplied_records' => !empty($list['has_unapplied_records']),
+            'generation_state' => (string)($list['generation_state'] ?? 'idle'),
+            'records' => is_array($list['records'] ?? null) ? $list['records'] : array(),
+            'algorithms' => _camoo_dnssec_algorithms(),
+            'digest_types' => _camoo_dnssec_digest_types(),
+            'successMessage' => $successMessage,
+            'errorMessage' => $errorMessage,
+        ),
+    );
 }
 
 /** @param array<string,mixed> $params */

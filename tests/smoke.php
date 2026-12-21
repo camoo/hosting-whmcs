@@ -58,6 +58,26 @@ $tests = array(
             // Expected.
         }
     },
+    'dnssec cm gating and validation' => static function (): void {
+        if (!array_key_exists('DNSSEC Management', camoo_ClientAreaCustomButtonArray(array('domainname' => 'example.cm')))) {
+            throw new RuntimeException('Missing DNSSEC client button for .cm domain.');
+        }
+        if (camoo_ClientAreaCustomButtonArray(array('domainname' => 'example.com')) !== array()) {
+            throw new RuntimeException('Non-.cm domain unexpectedly exposed DNSSEC button.');
+        }
+        $ds = _camoo_validate_ds_record(array(
+            'key_tag' => '2371',
+            'algorithm' => '13',
+            'digest_type' => '2',
+            'digest' => str_repeat('ab', 32),
+        ));
+        if ($ds['digest'] !== str_repeat('AB', 32)) {
+            throw new RuntimeException('DS digest normalization failed.');
+        }
+        if (!file_exists(dirname(__DIR__) . '/templates/dnssec.tpl')) {
+            throw new RuntimeException('Missing templates/dnssec.tpl.');
+        }
+    },
 );
 
 foreach ($tests as $name => $test) {

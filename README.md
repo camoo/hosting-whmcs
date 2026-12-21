@@ -12,14 +12,19 @@ See the [Camoo.Hosting API reference](https://api-doc.camoo.hosting/) for authen
 - `GET /domains/details`
 - `POST /domains/modify-nameservers`
 - `POST /domains/theft-protection/enable|disable`
+- `GET /domains/dnssec/list` and `GET /domains/dnssec/status` (.cm domains)
+- `POST /domains/dnssec/generate` and `POST /domains/dnssec/apply` (.cm domains on Camoo authoritative nameservers)
+- `POST /domains/dnssec/add` (.cm domains on external nameservers)
+- `POST /domains/dnssec/delete` (.cm domains)
 - `POST /contacts/add`
 
 ## Installation
 
-Copy `camoo.php` to:
+Copy `camoo.php` and `templates/dnssec.tpl` to:
 
 ```text
-<WHMCS>/modules/registrars/camoo.php
+<WHMCS>/modules/registrars/camoo/camoo.php
+<WHMCS>/modules/registrars/camoo/templates/dnssec.tpl
 ```
 
 Then activate **Camoo.Hosting** under `Configuration → System Settings →
@@ -33,10 +38,13 @@ API's renew, details, nameserver, and lock endpoints address domains by ID.
 ## Supported WHMCS operations
 
 Registration, renewal, transfer, availability checks, domain details,
-nameservers, registrar lock, synchronization, and contact payload conversion
-are implemented. The API currently exposes contact add/edit but no read-by-
-domain contact endpoint, so `GetContactDetails` returns the WHMCS contact
-values and registration creates the required Camoo contact records.
+nameservers, registrar lock, synchronization, `.cm` DNSSEC management (both
+internal Camoo nameservers via generate/status/apply and external nameservers
+via DS add/delete in the client area and admin custom buttons), and contact
+payload conversion are implemented. The API currently exposes contact add/edit
+but no read-by-domain contact endpoint, so `GetContactDetails` returns the
+WHMCS contact values and registration creates the required Camoo contact
+records.
 
 ## Configuration notes
 
